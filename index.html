@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>준우메일</title>
+<link href="https://fonts.googleapis.com/css2?family=Roboto&display=swap" rel="stylesheet">
+<style>
+body { font-family: 'Roboto', sans-serif; margin:0; background:#f1f3f4; }
+header { background:#1976D2; color:white; padding:10px 20px; font-size:20px; display:flex; justify-content:space-between; align-items:center; }
+header #userEmail { font-size:14px; opacity:0.9; }
+.container { display:flex; height:calc(100vh - 50px); }
+.sidebar { width:220px; background:white; padding:10px; border-right:1px solid #ccc; display:flex; flex-direction:column; }
+.sidebar button { display:flex; align-items:center; padding:10px; margin:5px 0; border:none; background:#f1f3f4; border-radius:4px; cursor:pointer; font-weight:bold; }
+.sidebar button:hover { background:#e0e0e0; }
+.main { flex:1; padding:20px; overflow-y:auto; }
+#searchBar { display:flex; margin-bottom:10px; }
+#searchInput { flex:1; padding:8px; border-radius:20px; border:1px solid #ccc; }
+#searchButton { padding:8px 16px; margin-left:5px; border:none; border-radius:20px; background:#1976D2; color:white; cursor:pointer; }
+.mail-item { padding:12px; margin-bottom:5px; background:white; border-radius:5px; display:flex; justify-content:space-between; align-items:center; cursor:pointer; box-shadow:0 1px 2px rgba(0,0,0,0.1);}
+.mail-item.new-mail { border-left:4px solid #d32f2f; }
+.mail-item:hover { background:#f9f9f9; }
+.mail-details { flex:1; margin-left:10px; }
+#mailContent, #sentDiv, #trashDiv { background:white; padding:15px; border-radius:5px; margin-top:10px; }
+#composeModal { display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); background:white; padding:20px; border-radius:10px; width:400px; box-shadow:0 4px 10px rgba(0,0,0,0.3); z-index:1000; }
+#composeModal input, #composeModal textarea { width:100%; padding:8px; margin:5px 0; }
+#composeModal button { margin-top:5px; padding:8px 16px; border:none; border-radius:5px; background:#1976D2; color:white; cursor:pointer; }
+#overlay { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.3); z-index:999; }
+.pagination { margin-top:10px; }
+.pagination button { margin-right:5px; padding:5px 10px; border:none; border-radius:4px; cursor:pointer; }
+.pagination button.active { font-weight:bold; background:#1976D2; color:white; }
+</style>
+</head>
+<body>
+
+<header>
+  <div>준우메일</div>
+  <div id="userEmail"></div>
+</header>
+
+<div class="container">
+  <div class="sidebar">
+    <button onclick="showInbox()">📥 받은편지함</button>
+    <button onclick="showSent()">📤 보낸편지함</button>
+    <button onclick="openCompose()">✉️ 메일 작성</button>
+    <button onclick="showTrash()">🗑️ 휴지통</button>
+    <button onclick="logout()">🚪 로그아웃</button>
+  </div>
+  <div class="main">
+    <div id="searchBar">
+      <input type="text" id="searchInput" placeholder="메일 검색">
+      <button id="searchButton" onclick="searchMail()">검색</button>
+    </div>
+    <div id="mailList"></div>
+    <div class="pagination" id="pagination"></div>
+    <div id="mailContent"></div>
+    <div id="sentDiv" style="display:none;">
+      <h3>보낸 메일</h3>
+      <div id="sentList"></div>
+    </div>
+    <div id="trashDiv" style="display:none;">
+      <h3>휴지통</h3>
+      <div id="trashList"></div>
+    </div>
+  </div>
+</div>
+
+<div id="overlay"></div>
+<div id="composeModal">
+  <h3>메일 작성</h3>
+  <input type="email" id="toEmail" placeholder="받는 사람 이메일">
+  <input type="text" id="subject" placeholder="제목">
+  <textarea id="body" rows="6" placeholder="내용"></textarea>
+  <button onclick="sendMail()">보내기</button>
+  <button onclick="closeCompose()">취소</button>
+  <p id="sendMsg" style="color:green;"></p>
+</div>
+
+<script>
+let token='', currentEmail='', lastMailIds=new Set();
+let inboxData=[], sentMails=[], trashMails=[], currentPage=1, mailsPerPage=10;
+
+// 계정 생성
+async function createRandomAccount(){
+  const password=Math.random().toString(36).slice(-10)+'A1!';
+  const domainRes=await fetch('https://api.mail.tm/domains');
+  const domains=await domainRes.json();
+  const domain=domains['hydra:member'][0].domain;
+  const username='junwoo'+Math.floor(Math.random()*10000);
+  const address=username+'@'+domain;
+
+  const createRes=await fetch('https://api.mail.tm/accounts',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({address,password})
+  });
+  if(createRes.status!==201){ alert('계정 생성 실패'); return; }
+
+  const tokenRes=await fetch('https://api.mail.tm/token',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({address,password})
+  });
+  const data=await tokenRes.json();
+  token=data.token; currentEmail=address;
+  document.getElementById('userEmail').textContent=address;
+  fetchInbox();
+  setInterval(fetchInbox,15000);
+}
+
+// 받은편지함
+async function fetchInbox(){
+  if(!token) return;
+  const res=await fetch('https://api.mail.tm/messages',{headers:{Authorization:'Bearer '+token}});
+  const data=await res.json();
+  inboxData=data['hydra:member'].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+  renderInboxPage(currentPage);
+  inboxData.forEach(mail=>{ if(!lastMailIds.has(mail.id)){ showNotification(mail.subject,mail.from.address); lastMailIds.add(mail.id); } });
+}
+
+// 페이지 렌더
+function renderInboxPage(page){
+  currentPage=page;
+  const listDiv=document.getElementById('mailList'); listDiv.innerHTML='';
+  const start=(page-1)*mailsPerPage; const end=start+mailsPerPage;
+  const pageData=inboxData.slice(start,end);
+  pageData.forEach(mail=>{
+    const div=document.createElement('div'); div.className='mail-item';
+    div.innerHTML=`<div class="mail-details"><b>${mail.from.address}</b> - ${mail.subject}</div><div>${mail.createdAt.substring(0,10)}</div>`;
+    if(!lastMailIds.has(mail.id)) div.classList.add('new-mail');
+    div.onclick=()=>readMail(mail.id);
+    listDiv.appendChild(div);
+  });
+  renderPagination();
+}
+
+function renderPagination(){
+  const totalPages=Math.ceil(inboxData.length/mailsPerPage);
+  const pgDiv=document.getElementById('pagination'); pgDiv.innerHTML='';
+  for(let i=1;i<=totalPages;i++){
+      const btn=document.createElement('button');
+      btn.textContent=i;
+      if(i===currentPage) btn.classList.add('active');
+      btn.onclick=()=>renderInboxPage(i);
+      pgDiv.appendChild(btn);
+  }
+}
+
+// 메일 읽기
+async function readMail(id){
+  const res=await fetch(`https://api.mail.tm/messages/${id}`,{headers:{Authorization:'Bearer '+token}});
+  const mail=await res.json();
+  document.getElementById('mailContent').innerHTML=`
+    <h3>${mail.subject}</h3>
+    <p><b>From:</b> ${mail.from.address}</p>
+    <p>${mail.text}</p>
+    <button onclick="deleteMail('${mail.id}')">삭제</button>
+  `;
+}
+
+// 삭제
+async function deleteMail(id){
+  await fetch(`https://api.mail.tm/messages/${id}`,{method:'DELETE',headers:{Authorization:'Bearer '+token}});
+  const mailIndex=inboxData.findIndex(m=>m.id===id);
+  if(mailIndex!==-1){ trashMails.push(inboxData[mailIndex]); inboxData.splice(mailIndex,1); }
+  renderInboxPage(currentPage); document.getElementById('mailContent').innerHTML='';
+}
+
+// 브라우저 알림
+function showNotification(subject,from){
+  if(Notification.permission!=='granted'){ Notification.requestPermission(); }
+  if(Notification.permission==='granted'){ new Notification('새 메일', {body:`${from}: ${subject}`}); }
+}
+
+// 메일 작성 모달
+function openCompose(){ document.getElementById('overlay').style.display='block'; document.getElementById('composeModal').style.display='block'; hideSent(); hideTrash(); }
+function closeCompose(){ document.getElementById('overlay').style.display='none'; document.getElementById('composeModal').style.display='none'; document.getElementById('sendMsg').textContent=''; }
+
+// Mail.tm API로 메일 보내기
+async function sendMail(){
+    const to = document.getElementById('toEmail').value;
+    const subject = document.getElementById('subject').value;
+    const body = document.getElementById('body').value;
+
+    if(!token) return alert('계정 필요');
+
+    const res = await fetch('https://api.mail.tm/messages', {
+        method:'POST',
+        headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json'},
+        body: JSON.stringify({
+            from: { address: currentEmail },
+            to: [{ address: to }],
+            subject: subject,
+            text: body
+        })
+    });
+
+    if(res.ok){
+        sentMails.push({to,subject,body,date:new Date().toISOString().slice(0,10)});
+        alert('메일 전송 완료!');
+        closeCompose();
+        showSent();
+        fetchInbox();
+    } else {
+        const err = await res.json();
+        alert('메일 전송 실패: '+JSON.stringify(err));
+    }
+}
+
+// 보낸편지함
+function showSent(){ document.getElementById('composeModal').style.display='none'; document.getElementById('sentDiv').style.display='block'; hideTrash();
+  const list=document.getElementById('sentList'); list.innerHTML=''; sentMails.forEach(mail=>{
+      const div=document.createElement('div'); div.className='mail-item';
+      div.innerHTML=`<div class="mail-details"><b>${mail.to}</b> - ${mail.subject}</div><div>${mail.date}</div>`;
+      list.appendChild(div);
+  });
+}
+
+// 휴지통
+function showTrash(){ document.getElementById('composeModal').style.display='none'; document.getElementById('sentDiv').style.display='none'; document.getElementById('trashDiv').style.display='block';
+  const list=document.getElementById('trashList'); list.innerHTML=''; trashMails.forEach(mail=>{
+      const div=document.createElement('div'); div.className='mail-item';
+      div.innerHTML=`<div class="mail-details"><b>${mail.from?.address||mail.to}</b> - ${mail.subject}</div><div>${mail.date||mail.createdAt.substring(0,10)}</div>`;
+      list.appendChild(div);
+  });
+}
+function hideSent(){ document.getElementById('sentDiv').style.display='none'; }
+function hideTrash(){ document.getElementById('trashDiv').style.display='none'; }
+function showInbox(){ hideSent(); hideTrash(); renderInboxPage(currentPage); }
+
+// 검색
+function searchMail(){
+  const query=document.getElementById('searchInput').value.toLowerCase();
+  const items=document.querySelectorAll('#mailList .mail-item');
+  items.forEach(div=>{ if(div.textContent.toLowerCase().includes(query)) div.style.display='flex'; else div.style.display='none'; });
+}
+
+// 로그아웃
+function logout(){ token=''; currentEmail=''; lastMailIds.clear(); sentMails=[]; trashMails=[]; inboxData=[]; currentPage=1;
+  document.getElementById('userEmail').textContent='';
+  document.getElementById('mailList').innerHTML='';
+  document.getElementById('mailContent').innerHTML='';
+  document.getElementById('sentList').innerHTML='';
+  document.getElementById('trashList').innerHTML='';
+}
+
+// 초기 계정 생성 안내
+window.onload=function(){ if(!token) setTimeout(()=>{ if(confirm("랜덤 준우메일 계정을 생성하시겠습니까?")) createRandomAccount(); },200); }
+</script>
+</body>
+</html>
